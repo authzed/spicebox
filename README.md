@@ -16,12 +16,21 @@ Fine-grained permissions and sandboxing for AI coding and personal agents, power
 
 The name comes from **SpiceDB** (the authorization engine) + **Sandbox** (OS-level containment).
 
+## Install
+
+```bash
+brew install --cask authzed/tap/spicebox
+```
+
+Or build from source:
+
+```bash
+go build -o spicebox ./cmd/spicebox
+```
+
 ## Quick Start
 
 ```bash
-# Build
-go build -o spicebox ./cmd/spicebox
-
 # Launch Claude Code with permission enforcement
 spicebox claude
 ```
