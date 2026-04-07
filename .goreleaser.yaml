@@ -1,0 +1,71 @@
+version: 2
+
+project_name: spicebox
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: spicebox
+    main: ./cmd/spicebox
+    binary: spicebox
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.Commit}}
+      - -X main.date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+homebrew_casks:
+  - name: spicebox
+    repository:
+      owner: authzed
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    url:
+      verified: github.com/authzed/spicebox
+    homepage: https://github.com/authzed/spicebox
+    description: Fine-grained permissions and sandboxing for AI coding agents, powered by SpiceDB
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/spicebox"]
+          end
+
+release:
+  github:
+    owner: authzed
+    name: spicebox
+  draft: false
+  prerelease: auto
