@@ -8,7 +8,9 @@ import (
 )
 
 // InstallHooksConfig reads an existing Claude Code settings JSON file (or creates one)
-// and merges in the SpiceBox PreToolUse HTTP hook configuration.
+// and merges in the SpiceBox PreToolUse HTTP hook configuration. Existing hooks in
+// the PreToolUse array are preserved; if a prior SpiceBox entry (matched by hookURL)
+// is present, it is replaced in-place to avoid duplicates on repeated installs.
 func InstallHooksConfig(path string, hookURL string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create directory: %w", err)
@@ -29,18 +31,39 @@ func InstallHooksConfig(path string, hookURL string) error {
 		hooks = make(map[string]any)
 	}
 
-	hooks["PreToolUse"] = []map[string]any{
-		{
-			"matcher": "*",
-			"hooks": []map[string]any{
-				{
-					"type":    "http",
-					"url":     hookURL,
-					"timeout": 5000,
-				},
+	spiceboxBundle := map[string]any{
+		"matcher": "*",
+		"hooks": []map[string]any{
+			{
+				"type":    "http",
+				"url":     hookURL,
+				"timeout": 5000,
 			},
 		},
 	}
+
+	// Merge: keep existing PreToolUse bundles, drop any prior SpiceBox bundle
+	// (identified by our hookURL) to prevent duplicates, then append ours last
+	// so existing guards run first and SpiceBox gets the final say.
+	var existingPreToolUse []any
+	switch v := hooks["PreToolUse"].(type) {
+	case []any:
+		existingPreToolUse = v
+	case []map[string]any:
+		for _, entry := range v {
+			existingPreToolUse = append(existingPreToolUse, entry)
+		}
+	}
+
+	merged := make([]any, 0, len(existingPreToolUse)+1)
+	for _, entry := range existingPreToolUse {
+		if bundleContainsHookURL(entry, hookURL) {
+			continue
+		}
+		merged = append(merged, entry)
+	}
+	merged = append(merged, spiceboxBundle)
+	hooks["PreToolUse"] = merged
 	settings["hooks"] = hooks
 
 	data, err := json.MarshalIndent(settings, "", "  ")
@@ -49,6 +72,29 @@ func InstallHooksConfig(path string, hookURL string) error {
 	}
 
 	return os.WriteFile(path, data, 0o644)
+}
+
+// bundleContainsHookURL returns true if the given PreToolUse bundle entry
+// contains an HTTP hook matching hookURL.
+func bundleContainsHookURL(entry any, hookURL string) bool {
+	entryMap, ok := entry.(map[string]any)
+	if !ok {
+		return false
+	}
+	innerHooks, ok := entryMap["hooks"].([]any)
+	if !ok {
+		return false
+	}
+	for _, h := range innerHooks {
+		hMap, ok := h.(map[string]any)
+		if !ok {
+			continue
+		}
+		if hMap["url"] == hookURL {
+			return true
+		}
+	}
+	return false
 }
 
 // UninstallHooksConfig removes the SpiceBox hook entry (identified by hookURL)
