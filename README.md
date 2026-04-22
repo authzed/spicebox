@@ -192,6 +192,22 @@ Each permission independently controls approval: auto-approved (proceeds silentl
 - Sensible defaults: reads are auto-approved, writes/executes require confirmation
 - Override per-permission with natural language ("without approval", "ask first")
 
+### Exclusions
+
+Every file, bash, web, and MCP permission supports an optional exclusions list. Exclusions are hard denials — a tool call matching both an inclusion and an exclusion is denied without prompting.
+
+Examples:
+
+```
+Read and write files under /project except .env* files.
+Run any npm command except npm publish.
+Fetch any github.com URL except github.com/evil-org.
+Invoke any Linear MCP tool except the delete_ ones.
+Read and write newly created files in /project, read only for existing files.
+```
+
+The last example uses a **snapshot**: SpiceBox enumerates the files already in /project at session start and adds them as an explicit exclusion list on the write permission. Files created after session start are not in the snapshot, so they remain writable.
+
 ## Usage
 
 ### Claude Code (TUI)
@@ -319,7 +335,6 @@ SpiceBox provides **deterministic, out-of-process enforcement** that holds even 
 
 - **Bash is Turing-complete.** If bash is granted with broad prefixes, creative commands may bypass pattern-based checks. The OS sandbox is the backstop, not the hook server.
 - **Translation quality depends on Claude.** The natural language to permission translation is AI-assisted. Review the translated permissions before approving.
-- **Suffix exclusions are not yet supported.** "Read all files except .env" currently approximates to blanket file_read with a warning. The translator flags this limitation.
 - **Sandbox is macOS only.** Linux and other platforms run without OS-level sandboxing (hook-based enforcement still applies).
 
 ## Scenarios
