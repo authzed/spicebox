@@ -528,3 +528,96 @@ func TestRelationships_FilePathsExclusion(t *testing.T) {
 		t.Fatal("expected /project/new.go to be writable")
 	}
 }
+
+func TestRelationships_BashExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		BashPermissions: []translator.BashPermission{{
+			Prefix: "npm",
+			Exclusions: []translator.BashExclusion{
+				{Prefix: "npm publish"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "bash_resource", "commands", "execute",
+		map[string]string{"requested_command": "npm test"})
+	if !ok.Allowed {
+		t.Fatal("expected npm test allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "bash_resource", "commands", "execute",
+		map[string]string{"requested_command": "npm publish --tag next"})
+	if no.Allowed {
+		t.Fatal("expected npm publish denied")
+	}
+}
+
+func TestRelationships_WebExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		WebPermissions: []translator.WebPermission{{
+			Domain: "github.com",
+			Exclusions: []translator.WebExclusion{
+				{Contains: "github.com/evil-org"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "web_resource", "web", "fetch",
+		map[string]string{"requested_url": "https://github.com/authzed"})
+	if !ok.Allowed {
+		t.Fatal("expected github.com allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "web_resource", "web", "fetch",
+		map[string]string{"requested_url": "https://github.com/evil-org/pkg"})
+	if no.Allowed {
+		t.Fatal("expected github.com/evil-org denied")
+	}
+}
+
+func TestRelationships_MCPExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		MCPPermissions: []translator.MCPPermission{{
+			ToolPrefix: "mcp__linear__",
+			Exclusions: []translator.MCPExclusion{
+				{ToolPrefix: "mcp__linear__delete_"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "mcp_tool", "_prefix", "invoke",
+		map[string]string{"requested_tool": "mcp__linear__create_issue"})
+	if !ok.Allowed {
+		t.Fatal("expected linear create allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "mcp_tool", "_prefix", "invoke",
+		map[string]string{"requested_tool": "mcp__linear__delete_issue"})
+	if no.Allowed {
+		t.Fatal("expected linear delete denied")
+	}
+}
