@@ -493,3 +493,38 @@ func TestRelationships_FileWritePatternExclusion(t *testing.T) {
 		t.Fatal("expected /project/package-lock.lock to be DENIED (suffix exclusion)")
 	}
 }
+
+func TestRelationships_FilePathsExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "write",
+			Exclusions: []translator.FileExclusion{{
+				Kind:  "paths",
+				Paths: []string{"/project/main.go", "/project/lib.go"},
+			}},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	for _, p := range []string{"/project/main.go", "/project/lib.go"} {
+		res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+			map[string]string{"requested_path": p})
+		if res.Allowed {
+			t.Errorf("expected %s to be DENIED (excluded snapshot path)", p)
+		}
+	}
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/new.go"})
+	if !res.Allowed {
+		t.Fatal("expected /project/new.go to be writable")
+	}
+}
