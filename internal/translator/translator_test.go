@@ -418,3 +418,78 @@ func TestRelationships_BareSessionBlanketFile(t *testing.T) {
 		t.Fatal("expected bare-session blanket read to allow /anywhere/at/all")
 	}
 }
+
+func TestRelationships_FilePatternExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "read",
+			Exclusions: []translator.FileExclusion{
+				{Kind: "pattern", Path: "/project/", BasenamePrefix: ".env"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/project/main.go", true},
+		{"/project/.env", false},
+		{"/project/.env.local", false},
+		{"/project/sub/.env.production", false},
+	}
+	for _, c := range cases {
+		res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+			map[string]string{"requested_path": c.path})
+		if err != nil {
+			t.Fatalf("check %s: %v", c.path, err)
+		}
+		if res.Allowed != c.want {
+			t.Errorf("path=%q allowed=%v want=%v", c.path, res.Allowed, c.want)
+		}
+	}
+}
+
+func TestRelationships_FileWritePatternExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "write",
+			Exclusions: []translator.FileExclusion{
+				{Kind: "pattern", Path: "/project/", Suffix: ".lock"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/go.sum"})
+	if !res.Allowed {
+		t.Fatal("expected /project/go.sum to be writable")
+	}
+	res2, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/package-lock.lock"})
+	if res2.Allowed {
+		t.Fatal("expected /project/package-lock.lock to be DENIED (suffix exclusion)")
+	}
+}
