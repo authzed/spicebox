@@ -69,3 +69,52 @@ func TestBasenamePrefixCaveat_Match(t *testing.T) {
 		t.Errorf("schema missing caveat %q", want)
 	}
 }
+
+func TestFilePathEqualsCaveat_Match(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	rels := []spicedb.Relationship{
+		{
+			ResourceType:  "file_rule",
+			ResourceID:    "eq1",
+			Relation:      "granted",
+			CaveatName:    "file_path_equals",
+			CaveatContext: map[string]string{"allowed_path": "/project/main.go"},
+		},
+		{
+			ResourceType: "file_resource",
+			ResourceID:   "files",
+			Relation:     "reader",
+			SubjectType:  "file_rule",
+			SubjectID:    "eq1",
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, rels); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/project/main.go", true},
+		{"/project/main.gox", false},
+		{"/project/main.go/child", false},
+		{"/project/other.go", false},
+	}
+	for _, c := range cases {
+		res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+			map[string]string{"requested_path": c.path})
+		if err != nil {
+			t.Fatalf("check %s: %v", c.path, err)
+		}
+		if res.Allowed != c.want {
+			t.Errorf("path=%q allowed=%v want=%v", c.path, res.Allowed, c.want)
+		}
+	}
+}
