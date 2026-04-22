@@ -336,6 +336,23 @@ func (m confirmModel) viewPermissions() string {
 				prefix = indent + "  " // continuation lines align with text after ⚠
 			}
 		}
+
+		// Exclusions nested below their parent inclusion.
+		if len(d.Exclusions) > 0 {
+			indent := "              "
+			for _, ex := range d.Exclusions {
+				excerpt := ex.Description
+				if ex.Collapsed && ex.Count > 0 {
+					excerpt = fmt.Sprintf("%d excluded paths", ex.Count)
+					if ex.Reason != "" {
+						excerpt += " (" + ex.Reason + ")"
+					}
+				}
+				b.WriteString(mutedStyle.Render(indent + "↳ except " + excerpt))
+				b.WriteString(mutedStyle.Render("   [deny]"))
+				b.WriteString("\n")
+			}
+		}
 	}
 
 	if len(m.descriptions) > m.viewHeight {
