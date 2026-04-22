@@ -74,7 +74,7 @@ func StartOnPort(client *authzed.Client, cwd string, serverNames []string, port 
 
 	var grantHandler *GrantHandler
 	if cfg.grantSigningKey != nil {
-		grantHandler = NewGrantHandler(cfg.grantSigningKey, cfg.grantSessionToken, cfg.grantTranslateFn, cfg.grantWriteRelsFn, cfg.grantSandboxCheckFn)
+		grantHandler = NewGrantHandler(cfg.grantSigningKey, cfg.grantSessionToken, cwd, cfg.grantTranslateFn, cfg.grantWriteRelsFn, cfg.grantSandboxCheckFn)
 		mux.HandleFunc("/grant/prepare", grantHandler.HandlePrepare)
 		mux.HandleFunc("/grant/confirm", grantHandler.HandleConfirm)
 	}

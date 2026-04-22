@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -313,5 +315,88 @@ func TestGrantHandler_Confirm_NotInPendingSet(t *testing.T) {
 
 	if w.Code != http.StatusForbidden {
 		t.Errorf("expected 403, got %d", w.Code)
+	}
+}
+
+func TestGrant_SnapshotExistingAppliedAtGrantTime(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	dir := t.TempDir()
+	for _, name := range []string{"a.go", "b.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte{}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mockTranslate := func(ctx context.Context, prompt string) (*translator.TranslateResult, error) {
+		return &translator.TranslateResult{
+			Permissions: &translator.PermissionSet{
+				FilePermissions: []translator.FilePermission{
+					{Path: dir, Access: "write", SnapshotExisting: true},
+				},
+			},
+		}, nil
+	}
+
+	var captured *translator.PermissionSet
+	gh := &GrantHandler{
+		signingKey:   key,
+		sessionToken: "test-token",
+		cwd:          dir,
+		pending:      newPendingSet(),
+		translateFn:  mockTranslate,
+		writeRelsFn: func(ctx context.Context, ps *translator.PermissionSet) error {
+			captured = ps
+			return nil
+		},
+	}
+
+	prepBody := `{"token": "test-token", "prompt": "write newly created files only"}`
+	req := httptest.NewRequest(http.MethodPost, "/grant/prepare", bytes.NewBufferString(prepBody))
+	w := httptest.NewRecorder()
+	gh.HandlePrepare(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("prepare: got status %d, body: %s", w.Code, w.Body.String())
+	}
+
+	var prepResp grantPrepareResponse
+	json.NewDecoder(w.Body).Decode(&prepResp)
+	if err := gh.pending.Add(hashToken(prepResp.SignedGrant)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a NEW file after grant was prepared, before confirm. This file
+	// should NOT be in the snapshot.
+	if err := os.WriteFile(filepath.Join(dir, "new.go"), []byte{}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	confBody := fmt.Sprintf(`{"signed_grant": %q}`, prepResp.SignedGrant)
+	req2 := httptest.NewRequest(http.MethodPost, "/grant/confirm", bytes.NewBufferString(confBody))
+	w2 := httptest.NewRecorder()
+	gh.HandleConfirm(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("confirm: got status %d, body: %s", w2.Code, w2.Body.String())
+	}
+
+	if captured == nil {
+		t.Fatal("writeRelsFn not invoked")
+	}
+	if len(captured.FilePermissions) != 1 {
+		t.Fatalf("want 1 file permission, got %d", len(captured.FilePermissions))
+	}
+	fp := captured.FilePermissions[0]
+	if fp.SnapshotExisting {
+		t.Error("SnapshotExisting should be cleared after materialize at grant time")
+	}
+	if len(fp.Exclusions) != 1 || fp.Exclusions[0].Kind != "paths" {
+		t.Fatalf("expected 1 paths-kind exclusion, got %+v", fp.Exclusions)
+	}
+	paths := fp.Exclusions[0].Paths
+	// new.go (created after confirm was initiated) should be in the snapshot because
+	// Materialize runs at confirm time, after new.go exists.
+	if len(paths) != 3 {
+		t.Errorf("expected 3 files in snapshot, got %d: %v", len(paths), paths)
 	}
 }

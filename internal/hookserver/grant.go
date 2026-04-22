@@ -170,16 +170,18 @@ type SandboxCheckFn func(ps *translator.PermissionSet) []string
 type GrantHandler struct {
 	signingKey     []byte
 	sessionToken   string
+	cwd            string
 	pending        *pendingSet
 	translateFn    TranslateFn
 	writeRelsFn    WriteRelsFn
 	sandboxCheckFn SandboxCheckFn
 }
 
-func NewGrantHandler(signingKey []byte, sessionToken string, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn) *GrantHandler {
+func NewGrantHandler(signingKey []byte, sessionToken, cwd string, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn) *GrantHandler {
 	return &GrantHandler{
 		signingKey:     signingKey,
 		sessionToken:   sessionToken,
+		cwd:            cwd,
 		pending:        newPendingSet(),
 		translateFn:    translateFn,
 		writeRelsFn:    writeRelsFn,
@@ -317,6 +319,19 @@ func (gh *GrantHandler) HandleConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, msg)
 		return
 	}
+
+	// Materialize snapshot_existing exclusions at grant time so "existing"
+	// reflects the filesystem at confirmation, not at translation.
+	materializedPS, materializeWarnings, materializeErr := translator.Materialize(r.Context(), ps, gh.cwd, translator.DefaultMaterializeOptions())
+	if materializeErr != nil {
+		debuglog.Printf("grant/confirm: materialize error: %v", materializeErr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to materialize grant: "+materializeErr.Error())
+		return
+	}
+	for _, warn := range materializeWarnings {
+		debuglog.Printf("grant/confirm: materialize warning: %s", warn)
+	}
+	ps = materializedPS
 
 	if err := gh.writeRelsFn(r.Context(), ps); err != nil {
 		debuglog.Printf("grant/confirm: write relationships error: %v", err)
