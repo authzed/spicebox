@@ -48,27 +48,27 @@ caveat mcp_tool_name_match(requested_tool string, allowed_prefix string) {
 // --- Rule definitions (one instance per permission rule) ---
 
 definition file_rule {
-    relation granted: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals
-    relation approval_required: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals
-    relation approval_exempt: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals
+    relation granted: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals | session
+    relation approval_required: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals | session
+    relation approval_exempt: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match | session with file_path_equals | session
     permission check = granted
     permission needs_approval = approval_required
     permission is_exempt = approval_exempt
 }
 
 definition bash_rule {
-    relation granted: session with bash_command_match
-    relation approval_required: session with bash_command_match
-    relation approval_exempt: session with bash_command_match
+    relation granted: session with bash_command_match | session
+    relation approval_required: session with bash_command_match | session
+    relation approval_exempt: session with bash_command_match | session
     permission check = granted
     permission needs_approval = approval_required
     permission is_exempt = approval_exempt
 }
 
 definition url_rule {
-    relation granted: session with url_domain_match
-    relation approval_required: session with url_domain_match
-    relation approval_exempt: session with url_domain_match
+    relation granted: session with url_domain_match | session
+    relation approval_required: session with url_domain_match | session
+    relation approval_exempt: session with url_domain_match | session
     permission check = granted
     permission needs_approval = approval_required
     permission is_exempt = approval_exempt
