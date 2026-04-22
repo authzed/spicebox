@@ -168,13 +168,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx := context.Background()
 
-	// 1. Check blanket tool category permission.
-	if params.Category != "" {
+	// 1. Check blanket tool category permission. Skip for resource-backed
+	// categories so exclusions on the resource check are not bypassed.
+	if params.Category != "" && !categoryHasResource(params.Category) {
 		result, err := spicedb.CheckPermission(ctx, h.client, "tool_category", params.Category, "use", nil)
 		if err != nil {
 			debuglog.Printf("hookserver: blanket check error for %q: %v", params.Category, err)
 		} else if result.Allowed {
-			// Check if this blanket permission requires approval.
 			if h.checkNeedsApproval(ctx, "tool_category", params.Category, "use", nil) {
 				debuglog.Printf("hookserver: ALLOW with approval (blanket %q)", params.Category)
 				respondJSON(w, HookResponse{})
@@ -340,6 +340,18 @@ func isSafeGrantPrepareCmd(cmd string) bool {
 
 func isSafeGrantConfirmCmd(cmd string) bool {
 	return safeGrantConfirmRe.MatchString(cmd)
+}
+
+// categoryHasResource reports whether a blanket category's enforcement is also
+// routed through a concrete resource definition (file_resource, bash_resource,
+// web_resource, mcp_tool). When true, the hook server must rely on the
+// resource-level check so exclusions apply.
+func categoryHasResource(cat string) bool {
+	switch cat {
+	case "file_read", "file_write", "bash", "web_fetch", "mcp":
+		return true
+	}
+	return false
 }
 
 func alternateToolNames(toolName string, serverNames []string) []string {

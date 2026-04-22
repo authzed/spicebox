@@ -391,6 +391,74 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 				Relation:     "approval_required",
 			})
 		}
+
+		// For resource-backed categories, also emit a bare-session grant on the
+		// matching resource so the hook server's resource-first check (which
+		// honors exclusions) allows it.
+		approvalRequired := bp.RequiresApproval != nil && *bp.RequiresApproval
+		approvalExempt := bp.RequiresApproval != nil && !*bp.RequiresApproval
+		switch bp.Category {
+		case "file_read":
+			ruleID := gen.next("blanket-fr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "file_resource", ResourceID: "files", Relation: "reader",
+					SubjectType: "file_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "file_write":
+			ruleID := gen.next("blanket-fw")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "file_resource", ResourceID: "files", Relation: "writer",
+					SubjectType: "file_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "bash":
+			ruleID := gen.next("blanket-br")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "bash_resource", ResourceID: "commands", Relation: "executor",
+					SubjectType: "bash_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "web_fetch":
+			ruleID := gen.next("blanket-wr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "web_resource", ResourceID: "web", Relation: "fetcher",
+					SubjectType: "url_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "mcp":
+			ruleID := gen.next("blanket-mr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "mcp_tool", ResourceID: "_prefix", Relation: "invoker",
+					SubjectType: "mcp_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		}
 	}
 
 	// File permissions — one file_rule per path, linked to file_resource:files.

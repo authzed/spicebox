@@ -621,3 +621,39 @@ func TestRelationships_MCPExclusion(t *testing.T) {
 		t.Fatal("expected linear delete denied")
 	}
 }
+
+func TestRelationships_BlanketFileReadNoRewrite(t *testing.T) {
+	ps := &translator.PermissionSet{
+		BlanketPermissions: []translator.BlanketPermission{{Category: "file_read"}},
+	}
+	rels := translator.PermissionSetToRelationships(ps)
+	var found bool
+	for _, r := range rels {
+		if r.ResourceType == "tool_category" && r.ResourceID == "file_read" && r.Relation == "allowed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("blanket file_read should still write tool_category relationship")
+	}
+}
+
+func TestRelationships_BlanketFileReadWritesResourceGrant(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+	ps := &translator.PermissionSet{
+		BlanketPermissions: []translator.BlanketPermission{{Category: "file_read"}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/anywhere"})
+	if !res.Allowed {
+		t.Fatal("expected blanket file_read to allow any path via resource check")
+	}
+}
