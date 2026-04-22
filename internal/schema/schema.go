@@ -88,32 +88,37 @@ definition mcp_rule {
 definition file_resource {
     relation reader: file_rule
     relation writer: file_rule
-    permission read = reader->check
-    permission write = writer->check
-    permission read_needs_approval = reader->needs_approval - reader->is_exempt
-    permission write_needs_approval = writer->needs_approval - writer->is_exempt
+    relation read_excluded: file_rule
+    relation write_excluded: file_rule
+    permission read = reader->check - read_excluded->check
+    permission write = writer->check - write_excluded->check
+    permission read_needs_approval = (reader->needs_approval - reader->is_exempt) - read_excluded->check
+    permission write_needs_approval = (writer->needs_approval - writer->is_exempt) - write_excluded->check
 }
 
 definition bash_resource {
     relation executor: bash_rule
-    permission execute = executor->check
-    permission execute_needs_approval = executor->needs_approval - executor->is_exempt
+    relation execute_excluded: bash_rule
+    permission execute = executor->check - execute_excluded->check
+    permission execute_needs_approval = (executor->needs_approval - executor->is_exempt) - execute_excluded->check
 }
 
 definition web_resource {
     relation fetcher: url_rule
+    relation fetch_excluded: url_rule
     relation searcher: session
     relation search_approval_required: session
-    permission fetch = fetcher->check
+    permission fetch = fetcher->check - fetch_excluded->check
     permission search = searcher
-    permission fetch_needs_approval = fetcher->needs_approval - fetcher->is_exempt
+    permission fetch_needs_approval = (fetcher->needs_approval - fetcher->is_exempt) - fetch_excluded->check
     permission search_needs_approval = search_approval_required
 }
 
 definition mcp_tool {
     relation invoker: mcp_rule
-    permission invoke = invoker->check
-    permission invoke_needs_approval = invoker->needs_approval - invoker->is_exempt
+    relation invoke_excluded: mcp_rule
+    permission invoke = invoker->check - invoke_excluded->check
+    permission invoke_needs_approval = (invoker->needs_approval - invoker->is_exempt) - invoke_excluded->check
 }
 
 definition agent_resource {

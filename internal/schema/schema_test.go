@@ -168,3 +168,91 @@ func TestBareSessionGrants_AllRuleTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusionsSubtract_AllResources(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	rels := []spicedb.Relationship{
+		{ResourceType: "file_rule", ResourceID: "fr-in", Relation: "granted",
+			CaveatName:    "file_path_match",
+			CaveatContext: map[string]string{"allowed_path": "/project/"}},
+		{ResourceType: "file_resource", ResourceID: "files", Relation: "reader",
+			SubjectType: "file_rule", SubjectID: "fr-in"},
+
+		{ResourceType: "file_rule", ResourceID: "fr-ex", Relation: "granted",
+			CaveatName:    "file_path_equals",
+			CaveatContext: map[string]string{"allowed_path": "/project/.env"}},
+		{ResourceType: "file_resource", ResourceID: "files", Relation: "read_excluded",
+			SubjectType: "file_rule", SubjectID: "fr-ex"},
+
+		{ResourceType: "bash_rule", ResourceID: "br-in", Relation: "granted",
+			CaveatName:    "bash_command_match",
+			CaveatContext: map[string]string{"allowed_prefix": "npm"}},
+		{ResourceType: "bash_resource", ResourceID: "commands", Relation: "executor",
+			SubjectType: "bash_rule", SubjectID: "br-in"},
+
+		{ResourceType: "bash_rule", ResourceID: "br-ex", Relation: "granted",
+			CaveatName:    "bash_command_match",
+			CaveatContext: map[string]string{"allowed_prefix": "npm publish"}},
+		{ResourceType: "bash_resource", ResourceID: "commands", Relation: "execute_excluded",
+			SubjectType: "bash_rule", SubjectID: "br-ex"},
+
+		{ResourceType: "url_rule", ResourceID: "ur-in", Relation: "granted",
+			CaveatName:    "url_domain_match",
+			CaveatContext: map[string]string{"allowed_domain": "github.com"}},
+		{ResourceType: "web_resource", ResourceID: "web", Relation: "fetcher",
+			SubjectType: "url_rule", SubjectID: "ur-in"},
+
+		{ResourceType: "url_rule", ResourceID: "ur-ex", Relation: "granted",
+			CaveatName:    "url_domain_match",
+			CaveatContext: map[string]string{"allowed_domain": "github.com/evil-org"}},
+		{ResourceType: "web_resource", ResourceID: "web", Relation: "fetch_excluded",
+			SubjectType: "url_rule", SubjectID: "ur-ex"},
+
+		{ResourceType: "mcp_rule", ResourceID: "mr-in", Relation: "granted",
+			CaveatName:    "mcp_tool_name_match",
+			CaveatContext: map[string]string{"allowed_prefix": "mcp__linear__"}},
+		{ResourceType: "mcp_tool", ResourceID: "_prefix", Relation: "invoker",
+			SubjectType: "mcp_rule", SubjectID: "mr-in"},
+
+		{ResourceType: "mcp_rule", ResourceID: "mr-ex", Relation: "granted",
+			CaveatName:    "mcp_tool_name_match",
+			CaveatContext: map[string]string{"allowed_prefix": "mcp__linear__delete_"}},
+		{ResourceType: "mcp_tool", ResourceID: "_prefix", Relation: "invoke_excluded",
+			SubjectType: "mcp_rule", SubjectID: "mr-ex"},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, rels); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	type check struct {
+		rtype, rid, perm string
+		ctx              map[string]string
+		wantAllow        bool
+	}
+	cases := []check{
+		{"file_resource", "files", "read", map[string]string{"requested_path": "/project/main.go"}, true},
+		{"file_resource", "files", "read", map[string]string{"requested_path": "/project/.env"}, false},
+		{"bash_resource", "commands", "execute", map[string]string{"requested_command": "npm test"}, true},
+		{"bash_resource", "commands", "execute", map[string]string{"requested_command": "npm publish --tag next"}, false},
+		{"web_resource", "web", "fetch", map[string]string{"requested_url": "https://github.com/authzed/spicedb"}, true},
+		{"web_resource", "web", "fetch", map[string]string{"requested_url": "https://github.com/evil-org/pkg"}, false},
+		{"mcp_tool", "_prefix", "invoke", map[string]string{"requested_tool": "mcp__linear__create_issue"}, true},
+		{"mcp_tool", "_prefix", "invoke", map[string]string{"requested_tool": "mcp__linear__delete_issue"}, false},
+	}
+	for _, c := range cases {
+		res, err := spicedb.CheckPermission(ctx, srv.Client, c.rtype, c.rid, c.perm, c.ctx)
+		if err != nil {
+			t.Fatalf("check %s:%s#%s ctx=%v: %v", c.rtype, c.rid, c.perm, c.ctx, err)
+		}
+		if res.Allowed != c.wantAllow {
+			t.Errorf("%s:%s#%s ctx=%v allowed=%v want=%v reason=%q",
+				c.rtype, c.rid, c.perm, c.ctx, res.Allowed, c.wantAllow, res.Reason)
+		}
+	}
+}
