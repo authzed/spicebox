@@ -1,6 +1,9 @@
 package translator
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // PermissionDescription pairs a short label with a human-readable explanation.
 type PermissionDescription struct {
@@ -11,6 +14,16 @@ type PermissionDescription struct {
 	RequiresApproval bool   // whether this permission requires user confirmation
 	Warning          string // non-empty when the permission is an approximation
 	Unmatched        bool   // true when the permission could not be represented at all
+	Exclusions       []ExclusionDescription
+}
+
+// ExclusionDescription describes one exclusion nested under a parent
+// PermissionDescription.
+type ExclusionDescription struct {
+	Description string
+	Reason      string
+	Collapsed   bool
+	Count       int
 }
 
 // Describe returns a human-readable list of what a PermissionSet enables.
@@ -40,6 +53,13 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 		if fp.Suffix != "" {
 			desc = fmt.Sprintf("%s %s files under %s", verb, fp.Suffix, fp.Path)
 		}
+		if fp.BasenamePrefix != "" {
+			desc = fmt.Sprintf("%s files under %s (basename starts with %q)", verb, fp.Path, fp.BasenamePrefix)
+		}
+		var exDescs []ExclusionDescription
+		for _, ex := range fp.Exclusions {
+			exDescs = append(exDescs, describeFileExclusion(ex))
+		}
 		descs = append(descs, PermissionDescription{
 			Label:            fmt.Sprintf("file:%s:%s", fp.Access, fp.Path),
 			Description:      desc,
@@ -48,11 +68,19 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 			RequiresApproval: approval,
 			Warning:          fp.Warning,
 			Unmatched:        fp.Unmatched,
+			Exclusions:       exDescs,
 		})
 	}
 
 	for i, bp := range ps.BashPermissions {
 		approval := bp.RequiresApproval != nil && *bp.RequiresApproval
+		var exDescs []ExclusionDescription
+		for _, ex := range bp.Exclusions {
+			exDescs = append(exDescs, ExclusionDescription{
+				Description: fmt.Sprintf("commands starting with %q", ex.Prefix),
+				Reason:      ex.Reason,
+			})
+		}
 		descs = append(descs, PermissionDescription{
 			Label:            "bash:" + bp.Prefix,
 			Description:      fmt.Sprintf("Run commands starting with %q", bp.Prefix),
@@ -61,11 +89,19 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 			RequiresApproval: approval,
 			Warning:          bp.Warning,
 			Unmatched:        bp.Unmatched,
+			Exclusions:       exDescs,
 		})
 	}
 
 	for i, wp := range ps.WebPermissions {
 		approval := wp.RequiresApproval != nil && *wp.RequiresApproval
+		var exDescs []ExclusionDescription
+		for _, ex := range wp.Exclusions {
+			exDescs = append(exDescs, ExclusionDescription{
+				Description: fmt.Sprintf("URLs containing %q", ex.Contains),
+				Reason:      ex.Reason,
+			})
+		}
 		descs = append(descs, PermissionDescription{
 			Label:            "web:" + wp.Domain,
 			Description:      fmt.Sprintf("Fetch URLs containing %q", wp.Domain),
@@ -74,6 +110,7 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 			RequiresApproval: approval,
 			Warning:          wp.Warning,
 			Unmatched:        wp.Unmatched,
+			Exclusions:       exDescs,
 		})
 	}
 
@@ -90,6 +127,10 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 			}
 		}
 		approval := mp.RequiresApproval != nil && *mp.RequiresApproval
+		var exDescs []ExclusionDescription
+		for _, ex := range mp.Exclusions {
+			exDescs = append(exDescs, describeMCPExclusion(ex))
+		}
 		descs = append(descs, PermissionDescription{
 			Label:            label,
 			Description:      desc,
@@ -98,10 +139,57 @@ func Describe(ps *PermissionSet) []PermissionDescription {
 			RequiresApproval: approval,
 			Warning:          mp.Warning,
 			Unmatched:        mp.Unmatched,
+			Exclusions:       exDescs,
 		})
 	}
 
 	return descs
+}
+
+func describeFileExclusion(ex FileExclusion) ExclusionDescription {
+	switch ex.Kind {
+	case "paths":
+		return ExclusionDescription{
+			Description: fmt.Sprintf("%d excluded paths", len(ex.Paths)),
+			Collapsed:   true,
+			Count:       len(ex.Paths),
+			Reason:      ex.Reason,
+		}
+	default:
+		parts := []string{}
+		if ex.Path != "" {
+			parts = append(parts, "under "+ex.Path)
+		}
+		if ex.Suffix != "" {
+			parts = append(parts, "suffix "+ex.Suffix)
+		}
+		if ex.BasenamePrefix != "" {
+			parts = append(parts, "basename starts with "+ex.BasenamePrefix)
+		}
+		return ExclusionDescription{
+			Description: "files matching: " + strings.Join(parts, ", "),
+			Reason:      ex.Reason,
+		}
+	}
+}
+
+func describeMCPExclusion(ex MCPExclusion) ExclusionDescription {
+	if ex.ToolPrefix != "" {
+		return ExclusionDescription{
+			Description: fmt.Sprintf("MCP tools starting with %q", ex.ToolPrefix),
+			Reason:      ex.Reason,
+		}
+	}
+	if ex.ToolName != "" && ex.ParameterName != "" && ex.ParameterValue != "" {
+		return ExclusionDescription{
+			Description: fmt.Sprintf("MCP tool %s when %s starts with %q", ex.ToolName, ex.ParameterName, ex.ParameterValue),
+			Reason:      ex.Reason,
+		}
+	}
+	return ExclusionDescription{
+		Description: fmt.Sprintf("MCP tool %s", ex.ToolName),
+		Reason:      ex.Reason,
+	}
 }
 
 // FilterPermissions returns a new PermissionSet containing only the permissions
@@ -147,7 +235,15 @@ func SummarizePermissions(ps *PermissionSet, cwd string, sandbox SandboxPrompter
 		if d.RequiresApproval {
 			suffix = " (requires approval)"
 		}
-		s += fmt.Sprintf("- %s%s\n", d.Description, suffix)
+		line := fmt.Sprintf("- %s%s", d.Description, suffix)
+		if len(d.Exclusions) > 0 {
+			var parts []string
+			for _, ex := range d.Exclusions {
+				parts = append(parts, "except "+ex.Description)
+			}
+			line += " (" + strings.Join(parts, "; ") + ")"
+		}
+		s += line + "\n"
 	}
 	s += "\nPermissions marked \"auto-approved\" will be silently allowed. Permissions marked \"requires approval\" will prompt the user for confirmation before proceeding."
 	s += "\nAny tool call outside these permissions will be blocked. Do not attempt actions you are not permitted to perform."
