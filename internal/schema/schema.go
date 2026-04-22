@@ -21,6 +21,10 @@ caveat file_path_and_suffix_match(requested_path string, allowed_path string, al
     requested_path.startsWith(allowed_path) && requested_path.endsWith(allowed_suffix)
 }
 
+caveat file_path_and_basename_prefix_match(requested_path string, allowed_path string, allowed_basename_prefix string) {
+    requested_path.startsWith(allowed_path) && requested_path.matches("(^|/)" + allowed_basename_prefix + "[^/]*$")
+}
+
 caveat bash_command_match(requested_command string, allowed_prefix string) {
     requested_command.startsWith(allowed_prefix)
 }
@@ -40,9 +44,9 @@ caveat mcp_tool_name_match(requested_tool string, allowed_prefix string) {
 // --- Rule definitions (one instance per permission rule) ---
 
 definition file_rule {
-    relation granted: session with file_path_match | session with file_path_and_suffix_match
-    relation approval_required: session with file_path_match | session with file_path_and_suffix_match
-    relation approval_exempt: session with file_path_match | session with file_path_and_suffix_match
+    relation granted: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match
+    relation approval_required: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match
+    relation approval_exempt: session with file_path_match | session with file_path_and_suffix_match | session with file_path_and_basename_prefix_match
     permission check = granted
     permission needs_approval = approval_required
     permission is_exempt = approval_exempt
