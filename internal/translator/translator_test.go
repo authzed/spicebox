@@ -361,3 +361,60 @@ func TestPermissionSetToRelationships_OriginalUnchanged(t *testing.T) {
 		t.Error("expected original function to still use sequential IDs (fr_0)")
 	}
 }
+
+func TestRelationships_BasenamePrefixInclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{
+			{Path: "/project/", BasenamePrefix: ".env", Access: "read"},
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/project/.env.local"})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if !res.Allowed {
+		t.Fatal("expected /project/.env.local to be allowed via basename-prefix inclusion")
+	}
+	res2, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/project/main.go"})
+	if res2.Allowed {
+		t.Fatal("expected /project/main.go NOT to be allowed (doesn't match basename-prefix)")
+	}
+}
+
+func TestRelationships_BareSessionBlanketFile(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{
+			{Path: "", Access: "read"},
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/anywhere/at/all"})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if !res.Allowed {
+		t.Fatal("expected bare-session blanket read to allow /anywhere/at/all")
+	}
+}
