@@ -573,6 +573,23 @@ func runClaudeAgent(args []string) {
 		}
 	}
 
+	// Materialize snapshot-existing file permissions (walks the filesystem to
+	// convert snapshot_existing=true into an explicit paths-kind exclusion).
+	materializedPS, materializeWarnings, err := translator.Materialize(ctx, ps, cwd, translator.DefaultMaterializeOptions())
+	if err != nil {
+		permsDoneCh <- fmt.Errorf("materialize permissions: %w", err)
+		if waitErr := child.Wait(); waitErr != nil {
+			debuglog.Printf("child.Wait: %v", waitErr)
+		}
+		cleanup(spiceSrv, proxySrv)
+		fmt.Fprintf(os.Stderr, "Error materializing permissions: %v\n", err)
+		os.Exit(1)
+	}
+	ps = materializedPS
+	for _, w := range materializeWarnings {
+		ui.LogWarn(w)
+	}
+
 	// --- Step 5: Write relationships to SpiceDB ---
 	rels := translator.PermissionSetToRelationships(ps)
 	for _, r := range rels {
@@ -843,6 +860,18 @@ func runServeClaude(args []string) {
 		for _, item := range items {
 			ui.LogInfo("✓ " + item.Label)
 		}
+	}
+
+	// Materialize snapshot-existing file permissions.
+	materializedPS, materializeWarnings, err := translator.Materialize(ctx, ps, cwd, translator.DefaultMaterializeOptions())
+	if err != nil {
+		spiceSrv.Stop()
+		fmt.Fprintf(os.Stderr, "Error materializing permissions: %v\n", err)
+		os.Exit(1)
+	}
+	ps = materializedPS
+	for _, w := range materializeWarnings {
+		ui.LogWarn(w)
 	}
 
 	// --- Step 4: Write relationships to SpiceDB ---
