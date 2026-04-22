@@ -657,3 +657,18 @@ func TestRelationships_BlanketFileReadWritesResourceGrant(t *testing.T) {
 		t.Fatal("expected blanket file_read to allow any path via resource check")
 	}
 }
+
+func TestBuildPrompt_MentionsExclusions(t *testing.T) {
+	p := translator.BuildPrompt(nil, nil)
+	for _, want := range []string{
+		"exclusions",
+		"basename_prefix",
+		"snapshot_existing",
+		"except",
+		"newly created",
+	} {
+		if !strings.Contains(strings.ToLower(p), strings.ToLower(want)) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}
