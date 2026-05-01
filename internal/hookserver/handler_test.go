@@ -2,6 +2,7 @@ package hookserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/authzed/spicebox/internal/spicedb"
 	"github.com/authzed/spicebox/internal/translator"
 )
 
@@ -453,4 +455,65 @@ func TestHandler_CommandFileEditProtection(t *testing.T) {
 	if resp.HookSpecificOutput == nil || resp.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Errorf("expected deny for command file edit, got: %+v", resp)
 	}
+}
+
+func TestHandler_BlanketWithExclusionHonored(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	// "Read any file except /secret/" — expressed as broad file inclusion + exclusion,
+	// plus a legacy blanket grant to verify the resource-first check wins.
+	ps := &translator.PermissionSet{
+		BlanketPermissions: []translator.BlanketPermission{
+			{Category: "file_read"},
+		},
+		FilePermissions: []translator.FilePermission{
+			{Path: "", Access: "read", Exclusions: []translator.FileExclusion{
+				{Kind: "pattern", Path: "/secret/"},
+			}},
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	h := NewHandler(srv.Client, "/tmp", nil, nil, "")
+	resp := invokeHandler(t, h, "Read", `{"file_path":"/secret/foo"}`)
+	if _, allow := isAllowResponse(resp); allow {
+		t.Fatalf("expected /secret/foo DENY; got allow")
+	}
+	resp2 := invokeHandler(t, h, "Read", `{"file_path":"/project/main.go"}`)
+	if _, allow := isAllowResponse(resp2); !allow {
+		t.Fatalf("expected /project/main.go ALLOW; got deny")
+	}
+}
+
+// invokeHandler posts a synthetic PreToolUse request and returns the response.
+func invokeHandler(t *testing.T, h *Handler, toolName, toolInput string) HookResponse {
+	t.Helper()
+	req := HookRequest{ToolName: toolName, ToolInput: json.RawMessage(toolInput)}
+	body, _ := json.Marshal(req)
+	httpReq := httptest.NewRequest(http.MethodPost, "/check", bytes.NewBuffer(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httpReq)
+	var resp HookResponse
+	json.NewDecoder(w.Body).Decode(&resp)
+	return resp
+}
+
+// isAllowResponse returns (reason, true) for an allow response, ("", false) for deny.
+// Empty responses (no opinion) are treated as allow since Claude Code defers to
+// its default (which would prompt the user — not a hard deny).
+func isAllowResponse(resp HookResponse) (string, bool) {
+	if resp.HookSpecificOutput == nil {
+		return "", true
+	}
+	if resp.HookSpecificOutput.PermissionDecision == "allow" {
+		return resp.HookSpecificOutput.PermissionDecisionReason, true
+	}
+	return resp.HookSpecificOutput.PermissionDecisionReason, false
 }

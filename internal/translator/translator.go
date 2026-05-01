@@ -391,6 +391,74 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 				Relation:     "approval_required",
 			})
 		}
+
+		// For resource-backed categories, also emit a bare-session grant on the
+		// matching resource so the hook server's resource-first check (which
+		// honors exclusions) allows it.
+		approvalRequired := bp.RequiresApproval != nil && *bp.RequiresApproval
+		approvalExempt := bp.RequiresApproval != nil && !*bp.RequiresApproval
+		switch bp.Category {
+		case "file_read":
+			ruleID := gen.next("blanket-fr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "file_resource", ResourceID: "files", Relation: "reader",
+					SubjectType: "file_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "file_write":
+			ruleID := gen.next("blanket-fw")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "file_resource", ResourceID: "files", Relation: "writer",
+					SubjectType: "file_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "file_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "bash":
+			ruleID := gen.next("blanket-br")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "bash_resource", ResourceID: "commands", Relation: "executor",
+					SubjectType: "bash_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "bash_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "web_fetch":
+			ruleID := gen.next("blanket-wr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "web_resource", ResourceID: "web", Relation: "fetcher",
+					SubjectType: "url_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "url_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		case "mcp":
+			ruleID := gen.next("blanket-mr")
+			rels = append(rels,
+				spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "granted"},
+				spicedb.Relationship{ResourceType: "mcp_tool", ResourceID: "_prefix", Relation: "invoker",
+					SubjectType: "mcp_rule", SubjectID: ruleID},
+			)
+			if approvalRequired {
+				rels = append(rels, spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "approval_required"})
+			} else if approvalExempt {
+				rels = append(rels, spicedb.Relationship{ResourceType: "mcp_rule", ResourceID: ruleID, Relation: "approval_exempt"})
+			}
+		}
 	}
 
 	// File permissions — one file_rule per path, linked to file_resource:files.
@@ -398,27 +466,41 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 		ruleID := gen.next("fr")
 
 		relation := "reader"
+		excludedRelation := "read_excluded"
 		if fp.Access == "write" {
 			relation = "writer"
+			excludedRelation = "write_excluded"
 		}
 
-		// Choose caveat based on whether a suffix constraint is present.
-		caveatName := "file_path_match"
-		caveatContext := map[string]string{"allowed_path": fp.Path}
-		if fp.Suffix != "" {
-			caveatName = "file_path_and_suffix_match"
-			caveatContext["allowed_suffix"] = fp.Suffix
+		// Choose caveat based on inclusion filters.
+		var caveatName string
+		caveatContext := map[string]string{}
+		bareSession := fp.Path == "" && fp.Suffix == "" && fp.BasenamePrefix == ""
+		if !bareSession {
+			caveatContext["allowed_path"] = fp.Path
+			switch {
+			case fp.BasenamePrefix != "":
+				caveatName = "file_path_and_basename_prefix_match"
+				caveatContext["allowed_basename_prefix"] = regexEscape(fp.BasenamePrefix)
+			case fp.Suffix != "":
+				caveatName = "file_path_and_suffix_match"
+				caveatContext["allowed_suffix"] = fp.Suffix
+			default:
+				caveatName = "file_path_match"
+			}
 		}
 
-		// 1. file_rule:<id>#granted@session:current [caveat]
-		rels = append(rels, spicedb.Relationship{
-			ResourceType:  "file_rule",
-			ResourceID:    ruleID,
-			Relation:      "granted",
-			CaveatName:    caveatName,
-			CaveatContext: caveatContext,
-		})
-		// 2. file_resource:files#reader|writer@file_rule:<id>
+		grantRel := spicedb.Relationship{
+			ResourceType: "file_rule",
+			ResourceID:   ruleID,
+			Relation:     "granted",
+		}
+		if !bareSession {
+			grantRel.CaveatName = caveatName
+			grantRel.CaveatContext = caveatContext
+		}
+		rels = append(rels, grantRel)
+
 		rels = append(rels, spicedb.Relationship{
 			ResourceType: "file_resource",
 			ResourceID:   "files",
@@ -427,37 +509,91 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 			SubjectID:    ruleID,
 		})
 
-		// Approval relationship if required; exemption if explicitly not required.
 		if fp.RequiresApproval != nil && *fp.RequiresApproval {
-			rels = append(rels, spicedb.Relationship{
-				ResourceType:  "file_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_required",
-				CaveatName:    caveatName,
-				CaveatContext: caveatContext,
-			})
+			approvalRel := spicedb.Relationship{
+				ResourceType: "file_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_required",
+			}
+			if !bareSession {
+				approvalRel.CaveatName = caveatName
+				approvalRel.CaveatContext = caveatContext
+			}
+			rels = append(rels, approvalRel)
 		} else if fp.RequiresApproval != nil && !*fp.RequiresApproval {
-			rels = append(rels, spicedb.Relationship{
-				ResourceType:  "file_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_exempt",
-				CaveatName:    caveatName,
-				CaveatContext: caveatContext,
-			})
+			exemptRel := spicedb.Relationship{
+				ResourceType: "file_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_exempt",
+			}
+			if !bareSession {
+				exemptRel.CaveatName = caveatName
+				exemptRel.CaveatContext = caveatContext
+			}
+			rels = append(rels, exemptRel)
+		}
+
+		// Exclusions
+		for _, ex := range fp.Exclusions {
+			switch ex.Kind {
+			case "paths":
+				for _, p := range ex.Paths {
+					exRuleID := gen.next("fr-ex")
+					rels = append(rels, spicedb.Relationship{
+						ResourceType:  "file_rule",
+						ResourceID:    exRuleID,
+						Relation:      "granted",
+						CaveatName:    "file_path_equals",
+						CaveatContext: map[string]string{"allowed_path": p},
+					})
+					rels = append(rels, spicedb.Relationship{
+						ResourceType: "file_resource",
+						ResourceID:   "files",
+						Relation:     excludedRelation,
+						SubjectType:  "file_rule",
+						SubjectID:    exRuleID,
+					})
+				}
+			default: // "pattern" (also default for backward compat)
+				exRuleID := gen.next("fr-ex")
+				exCaveat, exCtx := fileExclusionCaveat(ex, fp.Path)
+				exGrant := spicedb.Relationship{
+					ResourceType: "file_rule",
+					ResourceID:   exRuleID,
+					Relation:     "granted",
+				}
+				if exCaveat != "" {
+					exGrant.CaveatName = exCaveat
+					exGrant.CaveatContext = exCtx
+				}
+				rels = append(rels, exGrant)
+				rels = append(rels, spicedb.Relationship{
+					ResourceType: "file_resource",
+					ResourceID:   "files",
+					Relation:     excludedRelation,
+					SubjectType:  "file_rule",
+					SubjectID:    exRuleID,
+				})
+			}
 		}
 	}
 
 	// Bash permissions — one bash_rule per prefix.
 	for _, bp := range ps.BashPermissions {
 		ruleID := gen.next("br")
+		bareSession := bp.Prefix == ""
 
-		rels = append(rels, spicedb.Relationship{
-			ResourceType:  "bash_rule",
-			ResourceID:    ruleID,
-			Relation:      "granted",
-			CaveatName:    "bash_command_match",
-			CaveatContext: map[string]string{"allowed_prefix": bp.Prefix},
-		})
+		grantRel := spicedb.Relationship{
+			ResourceType: "bash_rule",
+			ResourceID:   ruleID,
+			Relation:     "granted",
+		}
+		if !bareSession {
+			grantRel.CaveatName = "bash_command_match"
+			grantRel.CaveatContext = map[string]string{"allowed_prefix": bp.Prefix}
+		}
+		rels = append(rels, grantRel)
+
 		rels = append(rels, spicedb.Relationship{
 			ResourceType: "bash_resource",
 			ResourceID:   "commands",
@@ -466,22 +602,45 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 			SubjectID:    ruleID,
 		})
 
-		// Approval relationship if required; exemption if explicitly not required.
 		if bp.RequiresApproval != nil && *bp.RequiresApproval {
-			rels = append(rels, spicedb.Relationship{
-				ResourceType:  "bash_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_required",
-				CaveatName:    "bash_command_match",
-				CaveatContext: map[string]string{"allowed_prefix": bp.Prefix},
-			})
+			approvalRel := spicedb.Relationship{
+				ResourceType: "bash_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_required",
+			}
+			if !bareSession {
+				approvalRel.CaveatName = "bash_command_match"
+				approvalRel.CaveatContext = map[string]string{"allowed_prefix": bp.Prefix}
+			}
+			rels = append(rels, approvalRel)
 		} else if bp.RequiresApproval != nil && !*bp.RequiresApproval {
+			exemptRel := spicedb.Relationship{
+				ResourceType: "bash_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_exempt",
+			}
+			if !bareSession {
+				exemptRel.CaveatName = "bash_command_match"
+				exemptRel.CaveatContext = map[string]string{"allowed_prefix": bp.Prefix}
+			}
+			rels = append(rels, exemptRel)
+		}
+
+		for _, ex := range bp.Exclusions {
+			exRuleID := gen.next("br-ex")
 			rels = append(rels, spicedb.Relationship{
 				ResourceType:  "bash_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_exempt",
+				ResourceID:    exRuleID,
+				Relation:      "granted",
 				CaveatName:    "bash_command_match",
-				CaveatContext: map[string]string{"allowed_prefix": bp.Prefix},
+				CaveatContext: map[string]string{"allowed_prefix": ex.Prefix},
+			})
+			rels = append(rels, spicedb.Relationship{
+				ResourceType: "bash_resource",
+				ResourceID:   "commands",
+				Relation:     "execute_excluded",
+				SubjectType:  "bash_rule",
+				SubjectID:    exRuleID,
 			})
 		}
 	}
@@ -489,14 +648,19 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 	// Web permissions — one url_rule per domain.
 	for _, wp := range ps.WebPermissions {
 		ruleID := gen.next("wr")
+		bareSession := wp.Domain == ""
 
-		rels = append(rels, spicedb.Relationship{
-			ResourceType:  "url_rule",
-			ResourceID:    ruleID,
-			Relation:      "granted",
-			CaveatName:    "url_domain_match",
-			CaveatContext: map[string]string{"allowed_domain": wp.Domain},
-		})
+		grantRel := spicedb.Relationship{
+			ResourceType: "url_rule",
+			ResourceID:   ruleID,
+			Relation:     "granted",
+		}
+		if !bareSession {
+			grantRel.CaveatName = "url_domain_match"
+			grantRel.CaveatContext = map[string]string{"allowed_domain": wp.Domain}
+		}
+		rels = append(rels, grantRel)
+
 		rels = append(rels, spicedb.Relationship{
 			ResourceType: "web_resource",
 			ResourceID:   "web",
@@ -505,22 +669,45 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 			SubjectID:    ruleID,
 		})
 
-		// Approval relationship if required; exemption if explicitly not required.
 		if wp.RequiresApproval != nil && *wp.RequiresApproval {
-			rels = append(rels, spicedb.Relationship{
-				ResourceType:  "url_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_required",
-				CaveatName:    "url_domain_match",
-				CaveatContext: map[string]string{"allowed_domain": wp.Domain},
-			})
+			approvalRel := spicedb.Relationship{
+				ResourceType: "url_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_required",
+			}
+			if !bareSession {
+				approvalRel.CaveatName = "url_domain_match"
+				approvalRel.CaveatContext = map[string]string{"allowed_domain": wp.Domain}
+			}
+			rels = append(rels, approvalRel)
 		} else if wp.RequiresApproval != nil && !*wp.RequiresApproval {
+			exemptRel := spicedb.Relationship{
+				ResourceType: "url_rule",
+				ResourceID:   ruleID,
+				Relation:     "approval_exempt",
+			}
+			if !bareSession {
+				exemptRel.CaveatName = "url_domain_match"
+				exemptRel.CaveatContext = map[string]string{"allowed_domain": wp.Domain}
+			}
+			rels = append(rels, exemptRel)
+		}
+
+		for _, ex := range wp.Exclusions {
+			exRuleID := gen.next("wr-ex")
 			rels = append(rels, spicedb.Relationship{
 				ResourceType:  "url_rule",
-				ResourceID:    ruleID,
-				Relation:      "approval_exempt",
+				ResourceID:    exRuleID,
+				Relation:      "granted",
 				CaveatName:    "url_domain_match",
-				CaveatContext: map[string]string{"allowed_domain": wp.Domain},
+				CaveatContext: map[string]string{"allowed_domain": ex.Contains},
+			})
+			rels = append(rels, spicedb.Relationship{
+				ResourceType: "web_resource",
+				ResourceID:   "web",
+				Relation:     "fetch_excluded",
+				SubjectType:  "url_rule",
+				SubjectID:    exRuleID,
 			})
 		}
 	}
@@ -629,7 +816,100 @@ func permissionSetToRelationships(ps *PermissionSet, gen *ruleIDGenerator) []spi
 				})
 			}
 		}
+
+		// MCP exclusions
+		for _, ex := range mp.Exclusions {
+			exRuleID := gen.next("mr-ex")
+			if ex.ToolPrefix != "" {
+				rels = append(rels, spicedb.Relationship{
+					ResourceType:  "mcp_rule",
+					ResourceID:    exRuleID,
+					Relation:      "granted",
+					CaveatName:    "mcp_tool_name_match",
+					CaveatContext: map[string]string{"allowed_prefix": ex.ToolPrefix},
+				})
+				rels = append(rels, spicedb.Relationship{
+					ResourceType: "mcp_tool",
+					ResourceID:   "_prefix",
+					Relation:     "invoke_excluded",
+					SubjectType:  "mcp_rule",
+					SubjectID:    exRuleID,
+				})
+			} else if ex.ToolName != "" && ex.ParameterName != "" && ex.ParameterValue != "" {
+				rels = append(rels, spicedb.Relationship{
+					ResourceType:  "mcp_rule",
+					ResourceID:    exRuleID,
+					Relation:      "granted",
+					CaveatName:    "mcp_param_prefix_match",
+					CaveatContext: map[string]string{"allowed_prefix": ex.ParameterValue},
+				})
+				rels = append(rels, spicedb.Relationship{
+					ResourceType: "mcp_tool",
+					ResourceID:   ex.ToolName + "/" + ex.ParameterName,
+					Relation:     "invoke_excluded",
+					SubjectType:  "mcp_rule",
+					SubjectID:    exRuleID,
+				})
+			} else if ex.ToolName != "" {
+				rels = append(rels, spicedb.Relationship{
+					ResourceType: "mcp_rule",
+					ResourceID:   exRuleID,
+					Relation:     "granted",
+				})
+				rels = append(rels, spicedb.Relationship{
+					ResourceType: "mcp_tool",
+					ResourceID:   ex.ToolName,
+					Relation:     "invoke_excluded",
+					SubjectType:  "mcp_rule",
+					SubjectID:    exRuleID,
+				})
+			}
+		}
 	}
 
 	return rels
+}
+
+// fileExclusionCaveat picks the caveat name and context for a pattern-kind
+// FileExclusion. The effective path prefix is ex.Path if set, else fallback
+// to the parent permission's Path so unscoped exclusions inherit the
+// inclusion's scope.
+func fileExclusionCaveat(ex FileExclusion, parentPath string) (string, map[string]string) {
+	path := ex.Path
+	if path == "" {
+		path = parentPath
+	}
+	ctx := map[string]string{}
+	if path == "" && ex.Suffix == "" && ex.BasenamePrefix == "" {
+		return "", nil
+	}
+	ctx["allowed_path"] = path
+	switch {
+	case ex.BasenamePrefix != "":
+		ctx["allowed_basename_prefix"] = regexEscape(ex.BasenamePrefix)
+		return "file_path_and_basename_prefix_match", ctx
+	case ex.Suffix != "":
+		ctx["allowed_suffix"] = ex.Suffix
+		return "file_path_and_suffix_match", ctx
+	default:
+		return "file_path_match", ctx
+	}
+}
+
+// regexEscape escapes RE2 metacharacters so a literal string can be embedded
+// in a regex pattern. The file_path_and_basename_prefix_match caveat composes
+// the basename-prefix value into a regex; escaping prevents metacharacters
+// like "." from matching any character.
+func regexEscape(s string) string {
+	const meta = `\.+*?()|[]{}^$`
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if strings.IndexByte(meta, c) >= 0 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

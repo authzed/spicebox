@@ -21,7 +21,7 @@ Available permission categories for blanket access:
 Guidelines:
 - Be conservative: prefer specific permissions over blanket ones.
 - For file paths, always use absolute paths. The current working directory is provided — use it to resolve relative references.
-- File permissions support an optional "suffix" field (e.g., ".txt", ".go") to restrict access to ONLY files with that extension under the given path. This is an inclusion filter — it matches files that end with the suffix. Use this when the user wants to limit access to a specific file type (e.g., "only .go files", "just TypeScript files"). It CANNOT express exclusions. If the user requests an exclusion (e.g., "all files except .env"), use a blanket or path-based permission and add a "warning" field explaining that suffix-based exclusions are not supported and the permission was approximated.
+- File permissions support optional inclusion filters: "suffix" (e.g., ".txt", ".go") matches files ending with that extension, and "basename_prefix" (e.g., "src_", ".env") matches files whose basename starts with that prefix. Use basename_prefix for filename-prefix requests (e.g., ".env*" becomes basename_prefix=".env"). Prefer basename_prefix over suffix when the user's pattern describes a filename prefix.
 - For bash permissions, use command prefixes (e.g., "go test", "npm run", "git status").
 - For web permissions, use domain strings (e.g., "github.com", "docs.python.org").
 - File "write" access implies "read" access for that path, but list them separately for clarity.
@@ -35,6 +35,29 @@ Guidelines:
 - MCP permissions optionally support parameter-value prefix constraints via "parameter_name" and "parameter_value". When set, the tool is only allowed when the named input parameter's value starts with the given prefix. This is used to restrict tools to a subset of data — for example, only allowing access to Linear issues whose identifier starts with "DATA-". This requires "tool_name" (not "tool_prefix"). If the user mentions a data prefix (like "DATA-" issues, "PROJ-" projects), use this to constrain the relevant tool.
 - If you cannot represent a permission exactly, output the closest approximation AND set the "warning" field on that permission entry to a brief human-readable explanation of how the permission was approximated. For example, if the user asks for "web searches starting with hello" but web searches only support blanket access, set warning to: "Web searches cannot be filtered by query content; granted blanket web search access instead."
 - If part of the user's request cannot be mapped to ANY permission type at all (e.g., "allow time travel"), still include an entry using the closest category with "unmatched" set to true and a "warning" explaining what could not be represented. This ensures the user sees that their request was not silently dropped.
+
+Exclusion support:
+- Every concrete permission entry (file, bash, web, MCP) supports an optional "exclusions" array. Exclusions are HARD denials: a tool call matching both inclusion and exclusion is denied, no approval prompt.
+- File exclusions are objects with:
+  * "kind": either "pattern" (uses path / suffix / basename_prefix) or "paths" (exact list of paths)
+  * "path": path prefix to exclude; defaults to the parent inclusion's path if omitted
+  * "suffix": extension match, e.g. ".lock"
+  * "basename_prefix": filename-prefix match, e.g. ".env" matches .env, .env.local, .env.production
+  * "paths": only with kind=paths, a list of exact paths
+  * "reason": human-readable rationale (optional)
+- Bash exclusions are objects: {"prefix": "npm publish", "reason": "..."}.
+- Web exclusions are objects: {"contains": "github.com/evil-org", "reason": "..."} — the substring is matched against the requested URL.
+- MCP exclusions mirror MCPPermission: exactly one of "tool_name" or "tool_prefix"; optional "parameter_name" + "parameter_value" for data prefix.
+
+Rewriting "blanket X except Y":
+- "Read all files except /secret/" → one FilePermission with path="" access="read" and an exclusion {"kind":"pattern","path":"/secret/"}. Do NOT emit a BlanketPermission in this case.
+- "Run any bash except sudo" → one BashPermission with prefix="" and exclusion {"prefix":"sudo"}. Not a blanket.
+- "Fetch anything except evil.com" → WebPermission with domain="" and exclusion {"contains":"evil.com"}.
+- "Invoke any MCP tool except linear deletes" → MCPPermission with tool_prefix="mcp__" and exclusion {"tool_prefix":"mcp__linear__delete_"}.
+
+Snapshot (existing vs newly created):
+- If the user requests semantics like "read/write newly created files, read only for existing files" under some path, emit TWO permissions: (1) a broad read FilePermission for the path, and (2) a write FilePermission for the path with "snapshot_existing": true. snapshot_existing is a directive: at apply time, SpiceBox walks the directory and materializes every existing file as a paths-kind exclusion, so only files created after session start are writable.
+- Only set snapshot_existing when the user asks for a distinction between new and existing files. Never default it on.
 
 Approval control:
 - Every permission entry supports an optional "requires_approval" boolean field.
@@ -56,10 +79,13 @@ The JSON must match this exact schema:
 
 {
   "blanket_permissions": [{"category": "file_read", "requires_approval": false}, ...],
-  "file_permissions": [{"path": "/absolute/path", "suffix": ".txt", "access": "read|write", "requires_approval": true}, ...],
-  "bash_permissions": [{"prefix": "command_prefix", "requires_approval": true}, ...],
-  "web_permissions": [{"domain": "example.com", "requires_approval": false}, ...],
-  "mcp_permissions": [{"tool_name": "mcp__server__tool", "requires_approval": true}, ...]
+  "file_permissions": [
+    {"path": "/project/", "access": "write", "basename_prefix": ".env", "snapshot_existing": false, "exclusions": [{"kind": "pattern", "basename_prefix": ".env"}]},
+    ...
+  ],
+  "bash_permissions": [{"prefix": "npm", "exclusions": [{"prefix": "npm publish"}]}, ...],
+  "web_permissions": [{"domain": "github.com", "exclusions": [{"contains": "github.com/evil-org"}]}, ...],
+  "mcp_permissions": [{"tool_prefix": "mcp__linear__", "exclusions": [{"tool_prefix": "mcp__linear__delete_"}]}, ...]
 }
 
 blanket_permissions entries must have a "category" string.

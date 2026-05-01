@@ -361,3 +361,314 @@ func TestPermissionSetToRelationships_OriginalUnchanged(t *testing.T) {
 		t.Error("expected original function to still use sequential IDs (fr_0)")
 	}
 }
+
+func TestRelationships_BasenamePrefixInclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{
+			{Path: "/project/", BasenamePrefix: ".env", Access: "read"},
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/project/.env.local"})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if !res.Allowed {
+		t.Fatal("expected /project/.env.local to be allowed via basename-prefix inclusion")
+	}
+	res2, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/project/main.go"})
+	if res2.Allowed {
+		t.Fatal("expected /project/main.go NOT to be allowed (doesn't match basename-prefix)")
+	}
+}
+
+func TestRelationships_BareSessionBlanketFile(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{
+			{Path: "", Access: "read"},
+		},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/anywhere/at/all"})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if !res.Allowed {
+		t.Fatal("expected bare-session blanket read to allow /anywhere/at/all")
+	}
+}
+
+func TestRelationships_FilePatternExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "read",
+			Exclusions: []translator.FileExclusion{
+				{Kind: "pattern", Path: "/project/", BasenamePrefix: ".env"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/project/main.go", true},
+		{"/project/.env", false},
+		{"/project/.env.local", false},
+		{"/project/sub/.env.production", false},
+	}
+	for _, c := range cases {
+		res, err := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+			map[string]string{"requested_path": c.path})
+		if err != nil {
+			t.Fatalf("check %s: %v", c.path, err)
+		}
+		if res.Allowed != c.want {
+			t.Errorf("path=%q allowed=%v want=%v", c.path, res.Allowed, c.want)
+		}
+	}
+}
+
+func TestRelationships_FileWritePatternExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "write",
+			Exclusions: []translator.FileExclusion{
+				{Kind: "pattern", Path: "/project/", Suffix: ".lock"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/go.sum"})
+	if !res.Allowed {
+		t.Fatal("expected /project/go.sum to be writable")
+	}
+	res2, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/package-lock.lock"})
+	if res2.Allowed {
+		t.Fatal("expected /project/package-lock.lock to be DENIED (suffix exclusion)")
+	}
+}
+
+func TestRelationships_FilePathsExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		FilePermissions: []translator.FilePermission{{
+			Path:   "/project/",
+			Access: "write",
+			Exclusions: []translator.FileExclusion{{
+				Kind:  "paths",
+				Paths: []string{"/project/main.go", "/project/lib.go"},
+			}},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	for _, p := range []string{"/project/main.go", "/project/lib.go"} {
+		res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+			map[string]string{"requested_path": p})
+		if res.Allowed {
+			t.Errorf("expected %s to be DENIED (excluded snapshot path)", p)
+		}
+	}
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "write",
+		map[string]string{"requested_path": "/project/new.go"})
+	if !res.Allowed {
+		t.Fatal("expected /project/new.go to be writable")
+	}
+}
+
+func TestRelationships_BashExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		BashPermissions: []translator.BashPermission{{
+			Prefix: "npm",
+			Exclusions: []translator.BashExclusion{
+				{Prefix: "npm publish"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "bash_resource", "commands", "execute",
+		map[string]string{"requested_command": "npm test"})
+	if !ok.Allowed {
+		t.Fatal("expected npm test allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "bash_resource", "commands", "execute",
+		map[string]string{"requested_command": "npm publish --tag next"})
+	if no.Allowed {
+		t.Fatal("expected npm publish denied")
+	}
+}
+
+func TestRelationships_WebExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		WebPermissions: []translator.WebPermission{{
+			Domain: "github.com",
+			Exclusions: []translator.WebExclusion{
+				{Contains: "github.com/evil-org"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "web_resource", "web", "fetch",
+		map[string]string{"requested_url": "https://github.com/authzed"})
+	if !ok.Allowed {
+		t.Fatal("expected github.com allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "web_resource", "web", "fetch",
+		map[string]string{"requested_url": "https://github.com/evil-org/pkg"})
+	if no.Allowed {
+		t.Fatal("expected github.com/evil-org denied")
+	}
+}
+
+func TestRelationships_MCPExclusion(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+
+	ps := &translator.PermissionSet{
+		MCPPermissions: []translator.MCPPermission{{
+			ToolPrefix: "mcp__linear__",
+			Exclusions: []translator.MCPExclusion{
+				{ToolPrefix: "mcp__linear__delete_"},
+			},
+		}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ok, _ := spicedb.CheckPermission(ctx, srv.Client, "mcp_tool", "_prefix", "invoke",
+		map[string]string{"requested_tool": "mcp__linear__create_issue"})
+	if !ok.Allowed {
+		t.Fatal("expected linear create allowed")
+	}
+	no, _ := spicedb.CheckPermission(ctx, srv.Client, "mcp_tool", "_prefix", "invoke",
+		map[string]string{"requested_tool": "mcp__linear__delete_issue"})
+	if no.Allowed {
+		t.Fatal("expected linear delete denied")
+	}
+}
+
+func TestRelationships_BlanketFileReadNoRewrite(t *testing.T) {
+	ps := &translator.PermissionSet{
+		BlanketPermissions: []translator.BlanketPermission{{Category: "file_read"}},
+	}
+	rels := translator.PermissionSetToRelationships(ps)
+	var found bool
+	for _, r := range rels {
+		if r.ResourceType == "tool_category" && r.ResourceID == "file_read" && r.Relation == "allowed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("blanket file_read should still write tool_category relationship")
+	}
+}
+
+func TestRelationships_BlanketFileReadWritesResourceGrant(t *testing.T) {
+	ctx := context.Background()
+	srv, err := spicedb.StartServer(ctx)
+	if err != nil {
+		t.Fatalf("start spicedb: %v", err)
+	}
+	defer srv.Stop()
+	ps := &translator.PermissionSet{
+		BlanketPermissions: []translator.BlanketPermission{{Category: "file_read"}},
+	}
+	if err := spicedb.WriteRelationships(ctx, srv.Client, translator.PermissionSetToRelationships(ps)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, _ := spicedb.CheckPermission(ctx, srv.Client, "file_resource", "files", "read",
+		map[string]string{"requested_path": "/anywhere"})
+	if !res.Allowed {
+		t.Fatal("expected blanket file_read to allow any path via resource check")
+	}
+}
+
+func TestBuildPrompt_MentionsExclusions(t *testing.T) {
+	p := translator.BuildPrompt(nil, nil)
+	for _, want := range []string{
+		"exclusions",
+		"basename_prefix",
+		"snapshot_existing",
+		"except",
+		"newly created",
+	} {
+		if !strings.Contains(strings.ToLower(p), strings.ToLower(want)) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}

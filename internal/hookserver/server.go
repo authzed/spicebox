@@ -14,12 +14,13 @@ import (
 type ServerOption func(*serverConfig)
 
 type serverConfig struct {
-	bypassToolCalls     bool
-	grantSessionToken   string
-	grantSigningKey     []byte
-	grantTranslateFn    TranslateFn
-	grantWriteRelsFn    WriteRelsFn
-	grantSandboxCheckFn SandboxCheckFn
+	bypassToolCalls       bool
+	grantSessionToken     string
+	grantSigningKey       []byte
+	grantTranslateFn      TranslateFn
+	grantWriteRelsFn      WriteRelsFn
+	grantSandboxCheckFn   SandboxCheckFn
+	grantExclusionCheckFn ExclusionCheckFn
 }
 
 // WithBypassToolCalls configures whether all tool calls should be allowed
@@ -31,13 +32,14 @@ func WithBypassToolCalls(bypass bool) ServerOption {
 }
 
 // WithGrant enables grant handling on the server with the given dependencies.
-func WithGrant(sessionToken string, signingKey []byte, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn) ServerOption {
+func WithGrant(sessionToken string, signingKey []byte, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn, exclusionCheckFn ExclusionCheckFn) ServerOption {
 	return func(c *serverConfig) {
 		c.grantSessionToken = sessionToken
 		c.grantSigningKey = signingKey
 		c.grantTranslateFn = translateFn
 		c.grantWriteRelsFn = writeRelsFn
 		c.grantSandboxCheckFn = sandboxCheckFn
+		c.grantExclusionCheckFn = exclusionCheckFn
 	}
 }
 
@@ -74,7 +76,7 @@ func StartOnPort(client *authzed.Client, cwd string, serverNames []string, port 
 
 	var grantHandler *GrantHandler
 	if cfg.grantSigningKey != nil {
-		grantHandler = NewGrantHandler(cfg.grantSigningKey, cfg.grantSessionToken, cfg.grantTranslateFn, cfg.grantWriteRelsFn, cfg.grantSandboxCheckFn)
+		grantHandler = NewGrantHandler(cfg.grantSigningKey, cfg.grantSessionToken, cwd, cfg.grantTranslateFn, cfg.grantWriteRelsFn, cfg.grantSandboxCheckFn, cfg.grantExclusionCheckFn)
 		mux.HandleFunc("/grant/prepare", grantHandler.HandlePrepare)
 		mux.HandleFunc("/grant/confirm", grantHandler.HandleConfirm)
 	}

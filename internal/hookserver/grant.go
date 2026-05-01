@@ -166,24 +166,33 @@ type WriteRelsFn func(ctx context.Context, ps *translator.PermissionSet) error
 // Returns nil if no sandbox is active or all permissions are compatible.
 type SandboxCheckFn func(ps *translator.PermissionSet) []string
 
+// ExclusionCheckFn checks a PermissionSet against the session's exclusion
+// rules and returns descriptions of any conflicts. A non-empty return means
+// the grant would be blocked by existing exclusion rules.
+type ExclusionCheckFn func(ps *translator.PermissionSet) []string
+
 // GrantHandler handles the /grant/prepare and /grant/confirm endpoints.
 type GrantHandler struct {
-	signingKey     []byte
-	sessionToken   string
-	pending        *pendingSet
-	translateFn    TranslateFn
-	writeRelsFn    WriteRelsFn
-	sandboxCheckFn SandboxCheckFn
+	signingKey       []byte
+	sessionToken     string
+	cwd              string
+	pending          *pendingSet
+	translateFn      TranslateFn
+	writeRelsFn      WriteRelsFn
+	sandboxCheckFn   SandboxCheckFn
+	exclusionCheckFn ExclusionCheckFn
 }
 
-func NewGrantHandler(signingKey []byte, sessionToken string, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn) *GrantHandler {
+func NewGrantHandler(signingKey []byte, sessionToken, cwd string, translateFn TranslateFn, writeRelsFn WriteRelsFn, sandboxCheckFn SandboxCheckFn, exclusionCheckFn ExclusionCheckFn) *GrantHandler {
 	return &GrantHandler{
-		signingKey:     signingKey,
-		sessionToken:   sessionToken,
-		pending:        newPendingSet(),
-		translateFn:    translateFn,
-		writeRelsFn:    writeRelsFn,
-		sandboxCheckFn: sandboxCheckFn,
+		signingKey:       signingKey,
+		sessionToken:     sessionToken,
+		cwd:              cwd,
+		pending:          newPendingSet(),
+		translateFn:      translateFn,
+		writeRelsFn:      writeRelsFn,
+		sandboxCheckFn:   sandboxCheckFn,
+		exclusionCheckFn: exclusionCheckFn,
 	}
 }
 
@@ -258,6 +267,27 @@ func (gh *GrantHandler) HandlePrepare(w http.ResponseWriter, r *http.Request) {
 		summary = append(summary, d.Description)
 	}
 
+	// Check for explicit exclusion rules in the grant. Grants cannot modify
+	// exclusion rules; those are set at session startup only.
+	if exclusions := translator.HasExplicitExclusions(result.Permissions); len(exclusions) > 0 {
+		debuglog.Printf("grant/prepare: rejected — grant contains exclusion rules: %v", exclusions)
+		writeJSONError(w, http.StatusConflict, fmt.Sprintf(
+			"grants cannot modify exclusion rules (exclusion rules are fixed at session startup and cannot be added or changed by grants): %s",
+			strings.Join(exclusions, "; ")))
+		return
+	}
+
+	// Check if the grant's permissions conflict with existing session exclusions.
+	if gh.exclusionCheckFn != nil {
+		if conflicts := gh.exclusionCheckFn(result.Permissions); len(conflicts) > 0 {
+			debuglog.Printf("grant/prepare: rejected — conflicts with session exclusion rules: %v", conflicts)
+			writeJSONError(w, http.StatusConflict, fmt.Sprintf(
+				"the requested permissions conflict with session exclusion rules and cannot be granted: %s",
+				strings.Join(conflicts, "; ")))
+			return
+		}
+	}
+
 	// Check for sandbox incompatibilities.
 	var sandboxWarnings []string
 	if gh.sandboxCheckFn != nil {
@@ -317,6 +347,19 @@ func (gh *GrantHandler) HandleConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, msg)
 		return
 	}
+
+	// Materialize snapshot_existing exclusions at grant time so "existing"
+	// reflects the filesystem at confirmation, not at translation.
+	materializedPS, materializeWarnings, materializeErr := translator.Materialize(r.Context(), ps, gh.cwd, translator.DefaultMaterializeOptions())
+	if materializeErr != nil {
+		debuglog.Printf("grant/confirm: materialize error: %v", materializeErr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to materialize grant: "+materializeErr.Error())
+		return
+	}
+	for _, warn := range materializeWarnings {
+		debuglog.Printf("grant/confirm: materialize warning: %s", warn)
+	}
+	ps = materializedPS
 
 	if err := gh.writeRelsFn(r.Context(), ps); err != nil {
 		debuglog.Printf("grant/confirm: write relationships error: %v", err)
