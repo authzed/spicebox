@@ -107,7 +107,7 @@ func TestStop_GracefulShutdown(t *testing.T) {
 }
 
 func TestServer_GrantRoutes(t *testing.T) {
-	srv, err := StartOnPort(nil, "/tmp", nil, 0, WithGrant("test-token", make([]byte, 32), nil, nil, nil))
+	srv, err := StartOnPort(nil, "/tmp", nil, 0, WithGrant("test-token", make([]byte, 32), nil, nil, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

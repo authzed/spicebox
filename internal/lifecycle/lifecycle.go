@@ -120,7 +120,11 @@ func (o *Orchestrator) StartHookServer(client *authzed.Client, serverNames []str
 		if o.sandboxActive && o.initialPerms != nil {
 			sandboxCheckFn = buildSandboxCheckFn(o.cwd, o.initialPerms)
 		}
-		opts = append(opts, hookserver.WithGrant(o.sessionToken, o.signingKey, translateFn, writeRelsFn, sandboxCheckFn))
+		var exclusionCheckFn hookserver.ExclusionCheckFn
+		if o.initialPerms != nil {
+			exclusionCheckFn = buildExclusionCheckFn(o.initialPerms)
+		}
+		opts = append(opts, hookserver.WithGrant(o.sessionToken, o.signingKey, translateFn, writeRelsFn, sandboxCheckFn, exclusionCheckFn))
 	}
 
 	srv, err := hookserver.Start(client, o.cwd, serverNames, opts...)
@@ -258,6 +262,14 @@ func buildSandboxCheckFn(cwd string, initialPerms *translator.PermissionSet) hoo
 		}
 
 		return warnings
+	}
+}
+
+// buildExclusionCheckFn creates a function that checks whether a grant's
+// PermissionSet would conflict with the session's exclusion rules.
+func buildExclusionCheckFn(initialPerms *translator.PermissionSet) hookserver.ExclusionCheckFn {
+	return func(ps *translator.PermissionSet) []string {
+		return translator.CheckExclusionConflicts(initialPerms, ps)
 	}
 }
 

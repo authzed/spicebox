@@ -400,3 +400,170 @@ func TestGrant_SnapshotExistingAppliedAtGrantTime(t *testing.T) {
 		t.Errorf("expected 3 files in snapshot, got %d: %v", len(paths), paths)
 	}
 }
+
+func TestGrantHandler_Prepare_RejectsExplicitExclusions(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	mockTranslate := func(ctx context.Context, prompt string) (*translator.TranslateResult, error) {
+		return &translator.TranslateResult{
+			Permissions: &translator.PermissionSet{
+				BashPermissions: []translator.BashPermission{{
+					Prefix:     "npm",
+					Exclusions: []translator.BashExclusion{{Prefix: "npm publish"}},
+				}},
+			},
+		}, nil
+	}
+
+	gh := &GrantHandler{
+		signingKey:   key,
+		sessionToken: "test-token",
+		pending:      newPendingSet(),
+		translateFn:  mockTranslate,
+		writeRelsFn: func(ctx context.Context, ps *translator.PermissionSet) error {
+			t.Fatal("writeRelsFn should not be called when exclusions are present")
+			return nil
+		},
+	}
+
+	body := `{"token": "test-token", "prompt": "allow npm except npm publish"}`
+	req := httptest.NewRequest(http.MethodPost, "/grant/prepare", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+	gh.HandlePrepare(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Errorf("expected 409 Conflict, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp grantErrorResponse
+	json.NewDecoder(w.Body).Decode(&resp)
+	if !strings.Contains(resp.Error, "exclusion rules") {
+		t.Errorf("expected error about exclusion rules, got: %s", resp.Error)
+	}
+	if !strings.Contains(resp.Error, "npm publish") {
+		t.Errorf("expected mention of npm publish in error, got: %s", resp.Error)
+	}
+}
+
+func TestGrantHandler_Prepare_RejectsExclusionConflicts(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	mockTranslate := func(ctx context.Context, prompt string) (*translator.TranslateResult, error) {
+		return &translator.TranslateResult{
+			Permissions: &translator.PermissionSet{
+				FilePermissions: []translator.FilePermission{
+					{Path: "/project/.env", Access: "write"},
+				},
+			},
+		}, nil
+	}
+
+	exclusionCheck := func(ps *translator.PermissionSet) []string {
+		return []string{`write access to "/project/.env" is blocked by an exclusion rule`}
+	}
+
+	gh := &GrantHandler{
+		signingKey:       key,
+		sessionToken:     "test-token",
+		pending:          newPendingSet(),
+		translateFn:      mockTranslate,
+		exclusionCheckFn: exclusionCheck,
+		writeRelsFn: func(ctx context.Context, ps *translator.PermissionSet) error {
+			t.Fatal("writeRelsFn should not be called when conflicts exist")
+			return nil
+		},
+	}
+
+	body := `{"token": "test-token", "prompt": "allow writing .env files"}`
+	req := httptest.NewRequest(http.MethodPost, "/grant/prepare", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+	gh.HandlePrepare(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Errorf("expected 409 Conflict, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp grantErrorResponse
+	json.NewDecoder(w.Body).Decode(&resp)
+	if !strings.Contains(resp.Error, "exclusion rules") {
+		t.Errorf("expected error about exclusion rules, got: %s", resp.Error)
+	}
+	if !strings.Contains(resp.Error, ".env") {
+		t.Errorf("expected mention of .env in error, got: %s", resp.Error)
+	}
+}
+
+func TestGrantHandler_Prepare_AllowsNonConflictingGrant(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	mockTranslate := func(ctx context.Context, prompt string) (*translator.TranslateResult, error) {
+		return &translator.TranslateResult{
+			Permissions: &translator.PermissionSet{
+				FilePermissions: []translator.FilePermission{
+					{Path: "/project/src", Access: "write"},
+				},
+			},
+		}, nil
+	}
+
+	exclusionCheck := func(ps *translator.PermissionSet) []string {
+		return nil // no conflicts
+	}
+
+	gh := &GrantHandler{
+		signingKey:       key,
+		sessionToken:     "test-token",
+		pending:          newPendingSet(),
+		translateFn:      mockTranslate,
+		exclusionCheckFn: exclusionCheck,
+		writeRelsFn: func(ctx context.Context, ps *translator.PermissionSet) error {
+			return nil
+		},
+	}
+
+	body := `{"token": "test-token", "prompt": "allow writing src files"}`
+	req := httptest.NewRequest(http.MethodPost, "/grant/prepare", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+	gh.HandlePrepare(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestGrantHandler_Prepare_RejectsFileExclusions(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	mockTranslate := func(ctx context.Context, prompt string) (*translator.TranslateResult, error) {
+		return &translator.TranslateResult{
+			Permissions: &translator.PermissionSet{
+				FilePermissions: []translator.FilePermission{{
+					Path: "/project", Access: "write",
+					Exclusions: []translator.FileExclusion{
+						{Kind: "pattern", BasenamePrefix: ".env"},
+					},
+				}},
+			},
+		}, nil
+	}
+
+	gh := &GrantHandler{
+		signingKey:   key,
+		sessionToken: "test-token",
+		pending:      newPendingSet(),
+		translateFn:  mockTranslate,
+	}
+
+	body := `{"token": "test-token", "prompt": "allow write except .env"}`
+	req := httptest.NewRequest(http.MethodPost, "/grant/prepare", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+	gh.HandlePrepare(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Errorf("expected 409, got %d: %s", w.Code, w.Body.String())
+	}
+}

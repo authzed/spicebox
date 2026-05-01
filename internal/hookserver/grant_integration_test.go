@@ -34,7 +34,7 @@ func TestGrantFlow_Integration(t *testing.T) {
 	}
 
 	srv, err := StartOnPort(nil, "/tmp", nil, 0,
-		WithGrant(sessionToken, signingKey, mockTranslate, mockWriteRels, nil))
+		WithGrant(sessionToken, signingKey, mockTranslate, mockWriteRels, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestGrantFlow_BypassAttempt(t *testing.T) {
 		WithGrant("token", signingKey, mockTranslate, func(ctx context.Context, ps *translator.PermissionSet) error {
 			t.Fatal("writeRelsFn should not be called on bypass attempt")
 			return nil
-		}, nil))
+		}, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
